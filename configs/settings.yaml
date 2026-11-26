@@ -1,0 +1,26 @@
+# CrowdSense thresholds. Tune these for your venue.
+# Anything left out falls back to the defaults in src/crowdsense/metrics.py.
+# A zone in a camera YAML can override any of these under `overrides:`.
+
+motion:
+  walking: 0.3      # m/s: at or above this counts as walking
+  running: 2.2      # m/s: at or above this counts as running
+  window_s: 1.0     # time window for measuring displacement
+  ema_alpha: 0.4    # speed smoothing (higher = reacts faster)
+
+# Space each person needs, by motion. Faster people need more room.
+#   area   = floor area (m²) counted towards occupancy
+#   radius = personal-space radius (m) used for the proximity check
+personal_space:
+  standing: { area: 0.75, radius: 0.5 }
+  walking:  { area: 2.3,  radius: 0.8 }
+  running:  { area: 4.0,  radius: 1.2 }
+
+# Lower bounds for [BUSY, CROWDED, CRITICAL]. The zone level is the worst of the three.
+levels:
+  density:   [1.5, 3.0, 4.5]   # people / m²
+  proximity: [0.3, 0.5, 0.7]   # share of people inside someone's personal radius
+  occupancy: [0.6, 0.9, 1.2]   # space needed / space available
+
+min_people: 3          # zones with fewer people are always OK
+smoothing_alpha: 0.3   # EMA across frames for displayed metrics and levels

@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Data and training outputs
+data/*
+!data/.gitkeep
+runs/
+*.pt
+*.onnx
+*.engine
+
+# Media
+*.mp4
+*.avi
+*.mov
+frame*.jpg
+
+# Secrets
+.env

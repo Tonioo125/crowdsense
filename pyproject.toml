@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crowdsense"
+version = "0.1.0"
+description = "Space-aware crowd detection: density, proximity, motion and occupancy instead of head counts."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Antonio Owen Putra Amadeus" }]
+dependencies = [
+    "numpy>=1.24",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+detect = [
+    "ultralytics>=8.3.200",   # YOLO26 + ByteTrack/BoT-SORT
+    "opencv-python>=4.8",     # GUI build, needed by calibrate.py
+    "lap>=0.5",               # assignment solver used by the trackers
+]
+data = [
+    "roboflow>=1.1",
+    "pillow>=10.0",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.5",
+]
+
+[project.scripts]
+crowdsense-run = "crowdsense.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

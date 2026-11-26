@@ -1,0 +1,30 @@
+# Example camera. Generate real ones with scripts/calibrate.py.
+#
+# The floor plane is in metres. Give either a precomputed `homography`
+# (image px -> world m) or `calibration` point pairs to fit one from.
+name: example
+fps: 25
+image_size: [1920, 1080]
+
+calibration:
+  # pixel (u, v) of known floor points ...
+  image_points:
+    - [420, 980]
+    - [1500, 980]
+    - [1260, 520]
+    - [660, 520]
+  # ... and where they are on the floor (x, y) in metres
+  world_points:
+    - [0.0, 0.0]
+    - [6.0, 0.0]
+    - [6.0, 10.0]
+    - [0.0, 10.0]
+
+zones:
+  - name: concourse
+    polygon: [[0, 0], [6, 0], [6, 7], [0, 7]]
+  - name: gate
+    polygon: [[1.5, 7], [4.5, 7], [4.5, 10], [1.5, 10]]
+    overrides:                 # stricter limits at the bottleneck
+      levels:
+        density: [1.0, 2.0, 3.5]
