@@ -9,7 +9,7 @@ Space-aware crowd detection. Instead of counting heads, it checks whether people
 
 Each camera can have several zones, each with its own thresholds. A zone's level (OK / BUSY / CROWDED / CRITICAL) is the worst of the three metrics.
 
-See [docs/PLAN.md](docs/PLAN.md) for the roadmap.
+See [docs/PLAN.md](docs/PLAN.md) for the roadmap and [docs/TASKS.md](docs/TASKS.md) for the 3-week task split.
 
 ## Layout
 
