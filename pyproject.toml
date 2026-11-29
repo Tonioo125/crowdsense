@@ -24,6 +24,17 @@ data = [
     "roboflow>=1.1",
     "pillow>=10.0",
 ]
+train = [                     # notebooks/: from-scratch detector (install a CUDA build of torch first)
+    "torch>=2.2",
+    "opencv-python>=4.8",
+    "matplotlib>=3.7",
+    "pandas>=2.0",
+    "tqdm>=4.65",
+    "ipykernel>=6.0",
+    "papermill>=2.5",         # headless runs and ablations
+    "onnx>=1.15",             # optional ONNX export
+    "onnxruntime>=1.17",
+]
 dev = [
     "pytest>=8.0",
     "ruff>=0.5",
