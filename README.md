@@ -141,8 +141,12 @@ pretrained ones, given normalisation and a long enough schedule. We combine:
   over time.
 - **Motion:** speeds are estimated from floor positions over a time window and classified as standing, walking or
   running.
-- **Metrics:** density, proximity and occupancy are computed per zone and compared with the thresholds in
-  [configs/settings.yaml](configs/settings.yaml).
+- **Metrics:** density, local density (a Gaussian kernel around each person), proximity and occupancy are computed
+  per zone and compared with the thresholds in [configs/settings.yaml](configs/settings.yaml); the worst metric sets
+  the level (OK, BUSY, CROWDED, CRITICAL). The occupancy thresholds follow Fruin's levels of service, and proximity
+  only counts in spots that are actually dense, so people walking in pairs do not raise the level.
+- **Calibration:** from measured floor points (`scripts/calibrate.py points`), checked against measured distances
+  (`calibrate.py check`), or estimated from the people in view when nothing was measured.
 
 ## 4. Performance Analysis
 
@@ -220,6 +224,29 @@ Notebook 03 reports:
 
 Add its figures (from `runs/analysis/`) here, with a short interpretation of each.
 
+### 4.4 Results on real crowd video (MOT20)
+
+The detector never saw MOT20. `scripts/evaluate_mot.py` runs the whole pipeline on every frame of the four MOT20
+training videos and compares it with the annotations (full report: `runs/eval/baseline/report.md`; explained with
+figures in [docs/CrowdSense_explainer.pdf](docs/CrowdSense_explainer.pdf)). At 640 px:
+
+| sequence | people per frame | AP50 (half-visible) | people counted | tracker MOTA on annotated boxes | camera from people: distance error | same level as with perfect detection (every box → second boxes removed) |
+|---|---|---|---|---|---|---|
+| MOT20-01 | 52 | 0.87 | 75% | 0.997 | 7% | 62% → 97% |
+| MOT20-02 | 60 | 0.92 | 70% | 0.998 | 1% | 90% → 87% |
+| MOT20-03 | 140 | 0.84 | 85% | 0.989 | 8% | 53% → 78% |
+| MOT20-05 | 222 | 0.74 | 91% | 0.989 | 6% | 50% → 78% |
+
+- The detector seldom fires on background; its errors are people who are mostly hidden (24% of those less than a
+  quarter visible are matched, another 12% are found by a box of their visible part only).
+- Removing a person's second box (whole body and upper body, `remove_second_boxes` in `configs/settings.yaml`) fixed
+  most of the made-up local density: the level now agrees with the reference in 78–97% of the frames instead of
+  50–90%.
+- Larger inputs give better boxes (half-visible AP50 0.80 at 640 px, 0.86 at 1280 px) but lower scores, so fewer
+  people pass the threshold; 640 px gives the best counts and levels.
+- Not measured yet: levels against hand-labelled clips (`scripts/score_levels.py`), a measured calibration and a
+  walk test in the demo venue.
+
 ## 5. Coding
 
 ### 5.1 Repository layout
@@ -229,10 +256,16 @@ notebooks/        person detector, trained from scratch
   01_data_preparation.ipynb   download COCO persons, splits, checks, exploration
   02_train_detector.ipynb     model, sanity checks, training, evaluation, export
   03_results_analysis.ipynb   run comparison, error analysis, detect() for the pipeline
+  04_spatial_demo.ipynb       same head count, different crowd level (floor area and distances)
+  05_demo_pipeline.ipynb      the demo: how the detector works, dashboard videos of public clips
+  06_live_demo.ipynb          the same dashboard on live video (camera, phone stream, real-time file)
   README.md                   detailed guide: timings, ablation commands, Kaggle
-src/crowdsense/   pipeline modules: geometry, motion, metrics, tracker, pipeline
+scripts/          calibrate.py (camera calibration and check) · evaluate_mot.py (MOT20 evaluation)
+                  score_levels.py (levels against hand labels) · make_explainer_pdf.py (docs/CrowdSense_explainer.pdf)
+                  generators of notebooks 04–06 and of the Kaggle notebook
+src/crowdsense/   pipeline modules: detector, tracker, geometry, motion, metrics, evaluation, pipeline
 configs/          settings.yaml (thresholds) · cameras/*.yaml (zones, calibration)
-tests/            unit tests for geometry, motion, metrics
+tests/            unit tests for geometry, calibration, motion, metrics, tracker, evaluation, pipeline
 docs/             PLAN.md (roadmap) · TASKS.md (3-week task split)
 data/, runs/      datasets and training outputs (git-ignored)
 ```
@@ -270,6 +303,30 @@ A run exports `detector.torchscript.pt`, which bundles preprocessing, the networ
 detector, card = load_detector(Path("runs/detector/baseline"))
 boxes, scores = detect(frame_bgr, detector, card)   # boxes: (N, 4) x1, y1, x2, y2 in pixels
 ```
+
+### 5.5 Run CrowdSense on video
+
+```bash
+pip install -e ".[detect]"            # or run from the repository with PYTHONPATH=src
+crowdsense-run --source video.mp4 --camera configs/cameras/hall.yaml --output runs/pipeline/hall.mp4 --log runs/pipeline/hall.csv
+crowdsense-run --source 0 --show      # a webcam; without --camera the floor is estimated from the people
+```
+
+Calibrate a camera from at least four floor points measured in metres (CSV `u,v,x,y`), then check it against
+distances measured separately (CSV `u1,v1,u2,v2,metres`, target ±10%):
+
+```bash
+python scripts/calibrate.py points --points hall_points.csv --image hall.jpg --out configs/cameras/hall.yaml
+python scripts/calibrate.py check --camera configs/cameras/hall.yaml --pairs hall_check.csv --image hall.jpg
+```
+
+To check the levels against people's judgement, label a recorded clip by hand (CSV `start_s,end_s,level`) and score
+the pipeline's log: `python scripts/score_levels.py --log runs/pipeline/hall.csv --labels hall_labels.csv` prints the
+Macro-F1 and the confusion matrix.
+
+`python -I scripts/evaluate_mot.py` evaluates detection, counting, tracking, calibration and crowd levels on the MOT20
+training videos (downloaded to `data/mot20/`), and `python scripts/make_explainer_pdf.py` rebuilds
+[docs/CrowdSense_explainer.pdf](docs/CrowdSense_explainer.pdf), which explains every step with diagrams and results.
 
 ## References
 

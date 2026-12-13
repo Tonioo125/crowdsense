@@ -16,11 +16,33 @@ personal_space:
   walking:  { area: 2.3,  radius: 0.8 }
   running:  { area: 4.0,  radius: 1.2 }
 
-# Lower bounds for [BUSY, CROWDED, CRITICAL]. The zone level is the worst of the three.
+# Density around each person (Helbing et al. 2007): a Gaussian kernel of this radius, self included, so a
+# person alone scores 0.65 people/m². The zone reports this quantile over its people, which catches a dense spot
+# in a large, mostly empty zone.
+local_density: { radius: 0.7, quantile: 0.9 }
+
+# Proximity only counts people standing in a spot at least this dense (people/m², local density). 1.5 means
+# about three neighbours within 0.6 m: a packed spot, not two friends walking side by side. Without it, pairs
+# walking through an almost empty hall made it CROWDED or CRITICAL most of the time (MOT20-01, 0.13 people/m²;
+# see runs/eval/*/report.md). 0 counts everyone.
+proximity_min_local_density: 1.5
+
+# The detector has no non-maximum suppression, and a half-hidden person sometimes gets a second box: the whole
+# body and the upper body, one inside the other, starting at the same head. Two such boxes look like two people
+# almost touching and inflate the local density. Removing the weaker box brought the local density from our
+# detector back to that of the annotated tracks on MOT20 (see runs/eval/*/report.md). false keeps every box.
+remove_second_boxes: true
+
+# Lower bounds for [BUSY, CROWDED, CRITICAL]. The zone level is the worst of the four.
+# Occupancy follows Fruin's levels of service, where the space per person above comes from: 2.3 m² per walker
+# is where walkway level C starts, so occupancy 1.0 (everyone has exactly that) is BUSY; 1.6 and 2.5 are where
+# levels D and E start for walkers (0.72 and 1.08 people/m²). For standing people the same bounds are 1.3, 2.1
+# and 3.3 people/m² (queuing levels C to D/E).
 levels:
-  density:   [1.5, 3.0, 4.5]   # people / m²
-  proximity: [0.3, 0.5, 0.7]   # share of people inside someone's personal radius
-  occupancy: [0.6, 0.9, 1.2]   # space needed / space available
+  density:       [1.5, 3.0, 4.5]   # people / m², zone average
+  local_density: [2.0, 3.5, 5.0]   # people / m², densest spots (quantile above)
+  proximity:     [0.3, 0.5, 0.7]   # share of people inside someone's personal radius
+  occupancy:     [1.0, 1.6, 2.5]   # space needed / space available
 
 min_people: 3          # zones with fewer people are always OK
 smoothing_alpha: 0.3   # EMA across frames for displayed metrics and levels

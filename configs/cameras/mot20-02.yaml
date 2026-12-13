@@ -1,0 +1,20 @@
+# MOT20-02 (MOT20 train, 1920x1080 frames). NOT MEASURED: camera height and tilt
+# estimated from 4286 annotated standing people (scripts/evaluate_mot.py), assuming they are 1.70 m tall
+# and a 60 deg horizontal field of view; median head error 5% of the person height.
+# The zone is the floor where distances can be measured (see geometry.visible_floor_zone). For the
+# half-size preview videos the pipeline rescales this camera automatically.
+name: mot20-02
+fps: 25.0
+image_size: [1920, 1080]
+homography:
+- [0.05148859653236859, 5.001834720388678e-17, -49.42905267107383]
+- [-0.0, -0.018767351119730505, 89.85823019488981]
+- [0.0, 0.009021508406805363, 1.0]
+model: {height_m: 5.314682226751086, tilt_deg: 21.376525527146605, hfov_deg: 60.0}
+zones:
+- name: visible floor
+  polygon:
+  - [-14.25315277093469, 24.430713412190638]
+  - [14.253152770934706, 24.430713412190638]
+  - [4.600949333388457, 6.477520908433668]
+  - [-4.600949333388445, 6.477520908433668]
