@@ -16,7 +16,8 @@ plaza are fine; twenty people packed into a corridor are not. This notebook show
 the distances between them differ.
 
 **Pipeline per image**
-1. **Detect** people with the trained detector (`detector.torchscript.pt`, from notebook 02).
+1. **Detect** people with the trained detector (`detector.torchscript.pt`, from notebook 02) and drop second boxes
+   on the same person, as the pipeline does (`remove_second_boxes` in `configs/settings.yaml`).
 2. **Calibrate the camera from the people themselves.** The COCO photos come without a camera calibration, so it is
    estimated from the detections. Standing people are about `PERSON_HEIGHT_M` tall, and on a flat floor a person
    looks taller the lower their feet are in the image. That relation gives the **horizon** and the **camera height**,
@@ -25,13 +26,16 @@ the distances between them differ.
    pipeline this step is replaced by the measured calibration in `configs/cameras/*.yaml`.
 3. **Map each person's foot point to the floor** and measure, in metres:
    - **density**: people per m² of the visible floor (the zone);
-   - **proximity**: share of people whose nearest neighbour is inside their personal radius;
+   - **local density**: people per m² around each person (Gaussian kernel, `local_density.radius`), at the densest
+     spots (`local_density.quantile` over the people), so a packed group inside a large zone still shows;
+   - **proximity**: share of people inside someone else's personal radius, counted only where the local density
+     reaches `proximity_min_local_density`;
    - **occupancy**: personal space needed ÷ floor available.
-4. **Level** (OK / BUSY / CROWDED / CRITICAL) = the worst level of the three, with the thresholds from
+4. **Level** (OK / BUSY / CROWDED / CRITICAL) = the worst level of the four, with the thresholds from
    `configs/settings.yaml`. Photos have no motion, so everyone counts as *standing* (the most lenient case).
 
-The metric code here is a small reference implementation of the formulas in `configs/settings.yaml` (the same ones
-`tests/test_metrics.py` checks). Once `src/crowdsense/metrics.py` and `geometry.py` exist, they can replace it.
+The metrics are computed by `crowdsense.metrics.compute_metrics`, the same code the pipeline, the demo and the MOT20
+evaluation use. The camera calibration below is specific to single photos.
 
 **Assumptions to keep in mind:** a flat floor, an upright camera (no roll), people of average height, and an assumed
 field of view. Section 4 shows how sensitive the result is to the last two. The *visible floor* includes floor that
@@ -62,6 +66,7 @@ GRID_M = 2.0                   # spacing of the floor grid drawn into the photos
 """, metadata={"tags": ["parameters"]}))
 
 cells.append(code(r"""import json
+import sys
 import time
 from pathlib import Path
 
@@ -89,6 +94,9 @@ def find_root() -> Path:
 
 
 root = find_root()
+sys.path.insert(0, str(root / "src"))
+from crowdsense.metrics import Settings, compute_metrics  # noqa: E402  the pipeline's metrics
+
 run_dir, data_dir = root / RUNS_DIR / RUN_NAME, root / DATA_DIR
 out_dir = root / OUT_DIR
 out_dir.mkdir(parents=True, exist_ok=True)
@@ -101,7 +109,10 @@ print(f"detector: {run_dir}\nthresholds: {settings['levels']}, standing space: {
 
 cells.append(md(r"""## 1. Detector
 The same `detect(frame)` as in notebook 03: letterbox to the recommended input size, run the TorchScript model, keep
-the detections above the model card's score threshold. The foot point of a person is the bottom centre of the box.
+the detections above the model card's score threshold. Then, as in the pipeline, a box lying inside a stronger box
+that starts at the same head and is about as wide is dropped: in groups the detector sometimes boxes one person twice
+(the whole body and the upper body), which would count them twice and put them half a metre from themselves. The foot
+point of a person is the bottom centre of the box.
 """))
 
 cells.append(code(r"""card = json.loads((run_dir / "model_card.json").read_text())
@@ -120,9 +131,39 @@ def detect(frame_bgr, size=None, score_thr=None):
     boxes, scores = detector(torch.from_numpy(canvas).permute(2, 0, 1)[None].to(dev))
     keep = scores[0] >= score_thr
     boxes = (boxes[0][keep] / s).cpu().numpy()
+    scores = scores[0][keep].cpu().numpy()
     boxes[:, 0::2] = boxes[:, 0::2].clip(0, w)
     boxes[:, 1::2] = boxes[:, 1::2].clip(0, h)
-    return boxes, scores[0][keep].cpu().numpy()
+    if settings.get("remove_second_boxes", True):
+        keep = remove_second_boxes(boxes, scores)
+        boxes, scores = boxes[keep], scores[keep]
+    return boxes, scores
+
+
+def remove_second_boxes(b, scores, overlap=0.8, top=0.15, width=0.5):
+    # Mask of the boxes to keep: a box inside a stronger one (overlap of its area), starting at the same head (tops
+    # within `top` of the larger height) and about as wide is the same person boxed twice. Same rule as
+    # crowdsense.tracker.remove_nested.
+    keep = np.ones(len(b), bool)
+    if len(b) < 2:
+        return keep
+    order = np.argsort(-scores, kind="stable")
+    q = b[order]
+    w, h = q[:, 2] - q[:, 0], q[:, 3] - q[:, 1]
+    area = w * h
+    ix = np.clip(np.minimum(q[:, None, 2], q[None, :, 2]) - np.maximum(q[:, None, 0], q[None, :, 0]), 0, None)
+    iy = np.clip(np.minimum(q[:, None, 3], q[None, :, 3]) - np.maximum(q[:, None, 1], q[None, :, 1]), 0, None)
+    first_big = area[:, None] >= area[None, :]
+    same = ((ix * iy >= overlap * np.minimum(area[:, None], area[None, :]))
+            & (np.abs(q[:, None, 1] - q[None, :, 1]) <= top * np.where(first_big, h[:, None], h[None, :]))
+            & (np.abs(w[:, None] - w[None, :]) <= width * np.where(first_big, w[:, None], w[None, :])))
+    np.fill_diagonal(same, False)
+    kept = np.ones(len(q), bool)
+    for j in np.flatnonzero(same.any(0)):
+        if j and same[:j, j][kept[:j]].any():
+            kept[j] = False
+    keep[order[~kept]] = False
+    return keep
 
 
 def foot_points(boxes):
@@ -216,11 +257,12 @@ cells.append(md(r"""## 3. Crowd metrics on the floor
 percentile of their distance, at most `MAX_DEPTH_M`), mapped to the floor. People beyond it (orange crosses in the
 figures) are outside the zone, just as with a hand-drawn zone. Feet close to the horizon are not used: there, one
 pixel of error is metres of distance. Because a homography maps straight lines to straight lines, this is a
-quadrilateral, and its area follows from the shoelace formula. The formulas match `configs/settings.yaml`; everyone is
-*standing*.
+quadrilateral, and its area follows from the shoelace formula. The metrics and the level come from
+`crowdsense.metrics.compute_metrics` with `configs/settings.yaml`; everyone is *standing*.
 """))
 
 cells.append(code(r"""STAND = settings["personal_space"]["standing"]
+METRIC_SETTINGS = Settings(settings)
 
 
 def shoelace(poly):
@@ -233,19 +275,13 @@ def level_of(value, bounds):
 
 
 def crowd_metrics(points, area):
-    # Reference implementation of the settings.yaml metrics for standing people (see tests/test_metrics.py).
+    # The pipeline's metrics (crowdsense.metrics) for standing people, plus the nearest-neighbour distance for display.
     n = len(points)
-    density = n / area if area > 0 else 0.0
-    occupancy = n * STAND["area"] / area if area > 0 else 0.0
+    m = compute_metrics("image", area, points, ["standing"] * n, METRIC_SETTINGS)
     nn = cKDTree(points).query(points, k=2)[0][:, 1] if n >= 2 else np.full(n, np.inf)
-    proximity = float(np.mean(nn < STAND["radius"])) if n >= 2 else 0.0
-    by_metric = {"density": level_of(density, settings["levels"]["density"]),
-                 "proximity": level_of(proximity, settings["levels"]["proximity"]),
-                 "occupancy": level_of(occupancy, settings["levels"]["occupancy"])}
-    level = max(by_metric.values()) if n >= settings.get("min_people", 3) else 0
-    drivers = [k for k, v in by_metric.items() if v == level and level > 0]
-    return {"count": n, "area_m2": area, "density": density, "proximity": proximity, "occupancy": occupancy,
-            "nn_median_m": float(np.median(nn)) if n >= 2 else np.nan, "level": LEVELS[level], "drivers": drivers}
+    return {"count": n, "area_m2": area, "density": m.density, "local_density": m.local_density,
+            "proximity": m.proximity, "occupancy": m.occupancy, "conflict": m.conflict,
+            "nn_median_m": float(np.median(nn)) if n >= 2 else np.nan, "level": m.level.name, "drivers": m.drivers}
 
 
 def analyse(frame_bgr, hfov_deg=HFOV_DEG, person_h=PERSON_HEIGHT_M, boxes=None):
@@ -297,7 +333,7 @@ for r in recs:
         continue
     results[r["file"]] = res
     rows.append({"file": r["file"], "annotated": len(r["boxes"]), "crowd_region": bool(r["ignore"]),
-                 **{k: res[k] for k in ("count", "area_m2", "density", "proximity", "occupancy", "nn_median_m",
+                 **{k: res[k] for k in ("count", "area_m2", "density", "local_density", "proximity", "occupancy", "nn_median_m",
                                         "level", "camera_height_m", "pitch_deg", "calib_error")}})
 table = pd.DataFrame(rows)
 table.to_csv(out_dir / f"{RUN_NAME}_spatial_metrics.csv", index=False)
@@ -334,7 +370,8 @@ people. For each image, left: the photo with the detections (green), foot points
 (orange crosses), the zone (white dashed), the estimated horizon (blue) and a **2 m floor grid** projected through
 the estimated homography (yellow). If the grid looks like a believable floor, the geometry is right. Right: the same
 people seen from above, in metres, each with a circle of their personal radius (0.5 m standing); red circles mark
-people whose nearest neighbour is inside that radius. (Zones of open scenes often reach the `MAX_DEPTH_M` limit,
+the people counted by proximity (someone inside their radius, where the local density reaches
+`proximity_min_local_density`). (Zones of open scenes often reach the `MAX_DEPTH_M` limit,
 which is why their areas are similar.)
 """))
 
@@ -370,17 +407,17 @@ def show(rgb, res, ax_img, ax_top, title):
     ax_img.set_title(title, fontsize=10, color=LEVEL_COLORS[res["level"]], fontweight="bold")
     ax_img.axis("off")
     pts = res["floor"]
-    nn = cKDTree(pts).query(pts, k=2)[0][:, 1] if len(pts) >= 2 else np.full(len(pts), np.inf)
     ax_top.add_patch(Polygon(res["zone"], closed=True, fc="#f1f1f1", ec="grey", ls="--"))
-    for (x, z), d in zip(pts, nn):
-        ax_top.add_patch(Circle((x, z), STAND["radius"], fc="none", ec="#e63946" if d < STAND["radius"] else "#2a9d8f"))
+    for (x, z), hit in zip(pts, res["conflict"]):
+        ax_top.add_patch(Circle((x, z), STAND["radius"], fc="none", ec="#e63946" if hit else "#2a9d8f"))
     ax_top.plot(pts[:, 0], pts[:, 1], "k.", ms=3)
     ax_top.set_aspect("equal")
     ax_top.autoscale_view()
     ax_top.set(xlabel="X (m)", ylabel="distance from camera Z (m)")
     ax_top.set_title(f"{res['count']} people · {res['area_m2']:.0f} m² · {res['density']:.2f}/m² · "
-                     f"occupancy {res['occupancy']:.2f}\nnearest neighbour median {res['nn_median_m']:.2f} m · "
-                     f"proximity {res['proximity']:.0%}", fontsize=9)
+                     f"local {res['local_density']:.1f}/m² · occupancy {res['occupancy']:.2f}\n"
+                     f"nearest neighbour median {res['nn_median_m']:.2f} m · proximity {res['proximity']:.0%}",
+                     fontsize=9)
 
 
 def level_title(res):
@@ -416,7 +453,8 @@ fig.savefig(out_dir / f"{RUN_NAME}_spatial_pairs.png", dpi=80)
 plt.show()
 
 groups = {"Open spaces": pd.DataFrame([o for o, _ in pairs]), "Tight spaces": pd.DataFrame([t for _, t in pairs])}
-display(pd.concat(groups)[["file", "count", "area_m2", "density", "nn_median_m", "proximity", "occupancy", "level"]].round(2))
+display(pd.concat(groups)[["file", "count", "area_m2", "density", "local_density", "nn_median_m", "proximity",
+                           "occupancy", "level"]].round(2))
 """))
 
 cells.append(md(r"""### 4.2 How much do the assumptions matter?

@@ -259,6 +259,7 @@ notebooks/        person detector, trained from scratch
   04_spatial_demo.ipynb       same head count, different crowd level (floor area and distances)
   05_demo_pipeline.ipynb      the demo: how the detector works, dashboard videos of public clips
   06_live_demo.ipynb          the same dashboard on live video (camera, phone stream, real-time file)
+  07_model_compression.ipynb  INT8 quantization and smaller inputs for CPU-only devices (ONNX Runtime)
   README.md                   detailed guide: timings, ablation commands, Kaggle
 scripts/          calibrate.py (camera calibration and check) · evaluate_mot.py (MOT20 evaluation)
                   score_levels.py (levels against hand labels) · make_explainer_pdf.py (docs/CrowdSense_explainer.pdf)
