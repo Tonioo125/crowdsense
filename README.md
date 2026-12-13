@@ -305,19 +305,23 @@ detector smaller and faster for such CPU-only devices and measures what it costs
 
 | model | file | AP50 | Δ AP50 | CPU 1 thread | CPU 4 threads |
 |---|---|---|---|---|---|
-| FP32 | 9.81 MB | 0.736 | – | 97.9 ms | 32.0 ms |
-| INT8, all layers | 2.64 MB | 0.688 | −4.9 points | 57.5 ms | 26.9 ms |
-| **INT8, heads FP32 (deployed)** | **2.80 MB** | **0.734** | **−0.3 points** | 67.6 ms | 26.3 ms (38 fps) |
+| FP32 | 9.81 MB | 0.736 | – | 98.2 ms | 29.1 ms |
+| INT8, all layers | 2.64 MB | 0.688 | −4.9 points | 54.9 ms | 22.0 ms |
+| **INT8, heads FP32 (deployed)** | **2.80 MB** | **0.734** | **−0.3 points** | 65.0 ms | 27.1 ms (37 fps) |
 
-**3.5× smaller and 1.4× faster on one CPU core** (1.2× on four), for 0.3 AP50 points. On top of that, a smaller
-input trades accuracy for speed on weaker devices (INT8 with FP32 heads):
+**3.5× smaller and 1.5× faster on one CPU core** (1.1× on four), for 0.3 AP50 points. On top of that, a smaller
+input trades accuracy for speed on weaker devices (INT8 with FP32 heads; FP32 at the same input for comparison):
 
-| input | GFLOPs | AP50 | Δ AP50 vs FP32 640 | CPU 1 thread | CPU 4 threads |
-|---|---|---|---|---|---|
-| 640 px | 11.8 | 0.734 | −0.3 | 67.6 ms | 26.3 ms |
-| 512 px | 7.5 | 0.712 | −2.4 | 42.6 ms | 19.8 ms |
-| 416 px | 5.0 | 0.671 | −6.6 | 27.8 ms | 13.3 ms |
-| 320 px | 2.9 | 0.608 | −12.9 | 16.8 ms | 6.1 ms |
+| input | GFLOPs | AP50 | Δ AP50 vs FP32 640 | CPU 1 thread | CPU 4 threads | FP32, 1 / 4 threads |
+|---|---|---|---|---|---|---|
+| 640 px | 11.8 | 0.734 | −0.3 | 65.0 ms | 27.1 ms | 98.2 / 29.1 ms |
+| 512 px | 7.5 | 0.712 | −2.4 | 51.8 ms | 16.5 ms | 72.1 / 19.1 ms |
+| 416 px | 5.0 | 0.671 | −6.6 | 33.6 ms | 10.8 ms | 48.4 / 12.4 ms |
+| 320 px | 2.9 | 0.608 | −12.9 | 17.1 ms | 6.2 ms | 23.2 / 7.1 ms |
+
+Times vary by up to about 20% between runs, because this CPU mixes fast and slow cores (Intel's performance and
+efficiency cores) and a run may land on either: INT8 at 512 px on one thread took 42.6 ms in one run and 51.8 ms in
+another. Compare rows of the same run, as in these tables; AP50 does not change between runs.
 
 - **Recommendation:** INT8 at 640 px where the CPU allows it, 512 px for slower boards. Below 416 px small people are
   lost quickly. We had no embedded board to measure on: a small ARM board's CPU is several times slower than this
@@ -337,8 +341,8 @@ To see how CrowdSense behaves on scenes like a ride queue, we ran notebook 05 on
 | crowd in front of a fairground ride, night | hand-held, eye level | 21 / 34 | 1.5 | OK 93%, BUSY 7% |
 | crowd at an airport boarding gate | eye level | 14 / 21 | 1.2 | OK 100% |
 | packed pedestrian street | slightly raised | 33 / 43 | 1.3 | OK 100% |
-| busy shopping mall | fixed, from an upper floor | 119 / 185 | 2.2 | OK 22%, BUSY 78% |
-| crowd waiting at a crossing (Shibuya) | fixed, raised, across the street | 49 / 105 | 2.6 | OK 2%, BUSY 21%, CROWDED 66%, **CRITICAL 11%** |
+| busy shopping mall | fixed, from an upper floor | 120 / 185 | 2.2 | OK 23%, BUSY 77% |
+| crowd waiting at a crossing (Shibuya) | fixed, raised, across the street | 50 / 106 | 2.6 | OK 2%, BUSY 23%, CROWDED 65%, **CRITICAL 10%** |
 | dense plaza at night (MOT20-05, densest 30 s) | fixed, about 8 m up, camera file | 183 / 226 | 3.9 | CROWDED 74%, **CRITICAL 26%** |
 
 The floor was estimated from the people in each clip, except for MOT20-05, which used its camera file
@@ -355,10 +359,17 @@ The floor was estimated from the people in each clip, except for MOT20-05, which
   personal radius. The densest part of MOT20-05 is CRITICAL 26% of the time, through local density above 4
   people/m² and proximity.
 - **For a ride queue:** mount the camera high above the queue lane, calibrate it with measured floor points
-  (Section 5.5) and make the zone the lane itself. In a queue, standing close is normal (Fruin's levels of service
+  (Section 5.5) and make the zone the lane itself (`ZONES_PX`). In a queue, standing close is normal (Fruin's levels of service
   for queues allow much less space per person than for walkways), so the queue zone needs its own thresholds,
   above all for proximity (`overrides` in the camera file). We could not test this: no free footage of a ride queue
   filmed from above was available.
+- **Zones drawn by hand** (`runs/demo_zones/`). The automatic zone of the Shibuya clip (264 m²) ends about 21 m from
+  the camera, a little beyond where people are regularly detected; the street behind the crossing, also full of
+  people, is outside it. Drawn with `ZONES_PX` as two zones, the crossing (82 m²) and the far street (168 m²), the
+  clip is OK 1%, BUSY 12%, CROWDED 57%, CRITICAL 30%: the crossing zone fits the packed area, so its occupancy is
+  higher. The far street mostly stays OK, but not because it is empty: people 25–40 m away are only 13–20 px tall at
+  the detector's input and, half hidden, most of them are missed. A zone can be drawn anywhere, but it is only
+  measured well where people are large enough to be detected (Section 4.3).
 
 ## 5. Coding
 
@@ -447,6 +458,26 @@ crowdsense-run --source 0 --show      # a webcam; without --camera the floor is 
 - **For a real-world test** (a queue, an entrance), it is better to *record* a clip with the phone fixed high above
   the area and process it afterwards with notebook 05 (`VIDEOS`, plus `CAMERAS` for a calibrated camera); see
   Section 4.6 for why the camera position matters.
+
+**Zones.** Without a camera file, the zone is estimated as well: the visible floor from the bottom of the image to a
+little beyond where people are regularly seen (in each frame the second-farthest person, at its 80th percentile over
+the frames), but no farther than where one pixel covers 15 cm of floor (`MAX_FLOOR_M_PER_PX`). Notebook 05 works it
+out from the whole clip. In notebook 06 it starts from the first seconds and grows every 5 s when people keep
+appearing farther away; it never shrinks. (`crowdsense-run` still uses the older rule: 1.15 × the 90th-percentile distance of the
+people seen while it estimates the floor, + 1 m.) To choose the area yourself (a queue lane, a platform, the street behind a
+crossing), draw zones with `ZONES_PX`, in pixels of the video or as fractions of its width and height:
+
+```python
+# notebook 05: per video file stem; notebook 06: the dict for the one source
+ZONES_PX = {"pexels_19743475": {
+    "crossing":   [[0, 0.68], [1, 0.66], [1, 1], [0, 1]],
+    "far street": {"polygon": [[0.52, 0.66], [0.55, 0.50], [0.80, 0.50], [0.92, 0.66]],
+                   "overrides": {"levels": {"proximity": [0.5, 0.7, 0.9]}}}}}   # optional: own thresholds
+```
+
+Polygons are cut at the horizon and mapped to the floor; each zone gets its own level, and the dashboard shows the
+worst. A zone can be drawn beyond the 15 cm-per-pixel limit, but people there are small and many are missed
+(Section 4.6).
 
 Calibrate a camera from at least four floor points measured in metres (CSV `u,v,x,y`), then check it against
 distances measured separately (CSV `u1,v1,u2,v2,metres`, target ±10%):
