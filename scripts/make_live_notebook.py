@@ -89,9 +89,11 @@ else it is estimated from the people in the first `CALIB_SECONDS` seconds, as in
 people whose whole body is in view, seen from above head height. Until it succeeds, the dashboard shows the detections
 and the people count only.
 
-**WSL2 (Linux on Windows).** Linux there does not see the laptop camera, so `SOURCE = 0` does not work: use a phone
-(an IP camera app, on the same Wi-Fi), or run this notebook with Python on Windows. The window appears on the Windows
-desktop.
+**WSL2 (Linux on Windows).** Linux there does not see the laptop camera, so `SOURCE = 0` does not work. Stream the
+camera from Windows instead: run `py scripts\webcam_stream.py` with Python on Windows (it needs `py -m pip install
+opencv-python`) and set `SOURCE = "http://<windows-ip>:8080/video"`, where `<windows-ip>` is what
+`ip route show default | awk '{print $3}'` prints in WSL. A phone works the same way (an IP camera app on the same
+Wi-Fi). The window appears on the Windows desktop.
 
 **Speed.** On the project laptop (RTX 4070) it keeps up with 25 fps video without skipping frames, and processes about
 50 frames per second with `REALTIME = False`. When the frames come faster than the pipeline can process them, the
@@ -581,7 +583,7 @@ cells.append(code(r"""class LiveDemo:
         self.log, self.restarts, self.flash, self.dash, self.found_after = [], 0, ("", 0.0), None, None
         self.refloor()
         if CAMERA_YAML:
-            floor, zones = load_camera_yaml(root / CAMERA_YAML)
+            floor, zones = load_camera_yaml(root / CAMERA_YAML, self.W, self.H)
             self.set_floor(floor, zones, f"floor from {CAMERA_YAML}", f"floor from {Path(CAMERA_YAML).name}")
         elif CAMERA_HEIGHT_M is not None and CAMERA_TILT_DEG is not None:
             self.set_floor(*floor_from_camera(CAMERA_HEIGHT_M, CAMERA_TILT_DEG, self.W, self.H),

@@ -11,6 +11,96 @@ import explainer_diagrams as D
 SCENES = {"MOT20-01": "indoor station concourse", "MOT20-02": "indoor station concourse (busier)",
           "MOT20-03": "outdoor plaza at night, high camera", "MOT20-05": "outdoor plaza at night, very dense"}
 
+# Appendix B: every technical term, what it is, and why CrowdSense uses it. Numbers in brackets are references.
+TERMS = [
+    ("Measuring the detector", [
+        ["<b>IoU</b>", "overlap of two boxes ÷ the area they cover together; 1 = identical",
+         "decides whether a detection hit a person, and judges a 20 px and a 400 px person alike"],
+        ["<b>precision, recall, F1</b>", "share of detections that are real people; share of people detected; their "
+         "harmonic mean", "precision says how far an alarm can be trusted, recall how many people a count misses; the "
+         "best F1 on minival picks the operating threshold"],
+        ["<b>AP50</b>", "average precision at IoU ≥ 0.5: area under the precision–recall curve as the score threshold "
+         "is lowered; 1 is perfect",
+         "scores the model over all thresholds, so runs are compared without picking one. IoU 0.5 rather than COCO's "
+         "stricter 0.5–0.95: CrowdSense needs to know that a person is there and roughly where they stand, not a "
+         "pixel-perfect box, and the true outline of a half-hidden person is uncertain even for annotators. Crowd "
+         "benchmarks report AP at IoU 0.5 [22, 24], so the numbers are comparable"],
+        ["<b>MR⁻²</b>", "share of people missed, averaged in log space at 9 false-alarm rates from 0.01 to 1 per "
+         "image; lower is better",
+         "the standard of pedestrian detection [20, 22, 24]; it looks at the few-false-alarm region where a deployed "
+         "system runs, and at misses, the expensive error for crowd safety"],
+        ["<b>recall at any score</b>", "share of people that get a detection at some score",
+         "the ceiling a lower threshold could reach; shows whether misses are low scores or people never seen"],
+        ["<b>count MAE, bias</b>", "mean absolute and mean signed difference between counted and annotated people",
+         "the pipeline uses counts, not AP; the bias shows under-counting, the worse error for safety"],
+        ["<b>minival, test</b>", "1,000 held-out training images; COCO val2017, used once",
+         "every choice is made on minival, so the test numbers are not tuned to the test images"],
+        ["<b>ignore regions</b>", "areas COCO marks as a crowd without boxing each person",
+         "punishing detections there would teach the model that real people are background"],
+    ]),
+    ("The detector", [
+        ["<b>centre heatmap, anchor-free</b> [1, 2]", "a score per 4 × 4 px cell for “a person's centre is here”, "
+         "plus the distances to the four sides of the box",
+         "one peak per person: fast, simple decoding with no anchor boxes to tune; suits many small, close people"],
+        ["<b>NMS</b>", "non-maximum suppression: deletes a box that overlaps a box with a higher score",
+         "not used: in a crowd, overlapping boxes are often two different people"],
+        ["<b>stride 4</b>", "the output grid is 4× coarser than the input (160 × 160 cells at 640 px)",
+         "at stride 8, 11% of the people share a cell or a neighbour with another person's centre; at stride 4, 2.3%"],
+        ["<b>CSP, SPP, FPN</b> [3–5]", "half the channels skip each stage's blocks; max-pools of several sizes; a "
+         "top-down path back to the fine grid",
+         "most of a ResNet's accuracy for half the compute; context for big and half-hidden people; deep features "
+         "on a fine grid for small people"],
+        ["<b>focal loss</b> [6]", "cross-entropy that down-weights easy, confident cells",
+         "25,600 cells per image are almost all background; it keeps them from drowning the few centres"],
+        ["<b>GIoU loss</b> [7]", "1 − generalised IoU of the predicted and true box",
+         "trains boxes on overlap, the measure used for scoring, independent of box size"],
+        ["<b>mosaic, EMA</b>", "four images joined into one; a moving average of the weights",
+         "more people and scales per batch; smoother, usually more accurate weights at no cost"],
+        ["<b>bf16 mixed precision</b>", "16-bit floating point with FP32's range, for most of training",
+         "faster, less memory, stable; its rounding lowers evaluated AP50 by about 3 points, so the exported model "
+         "runs in FP32 (Section 1.6)"],
+        ["<b>from scratch</b> [25]", "all weights start random", "a project rule; with normalisation and a long enough "
+         "schedule it matches pretrained models"],
+        ["<b>parameters, GFLOPs</b>", "learned weights (2.45 M); billions of multiply-adds per image",
+         "hardware-independent size and compute: whether a small device can hold and run the model"],
+    ]),
+    ("From people to levels", [
+        ["<b>foot point</b>", "the bottom-centre of a box",
+         "the only point of a standing person on the floor, so the one the homography can place"],
+        ["<b>homography</b> [12]", "3 × 3 matrix from image pixels on a flat floor to floor metres",
+         "removes perspective: density and distance mean the same near and far"],
+        ["<b>Kalman filter, Hungarian matching, ByteTrack</b> [9, 11, 21]", "predict each person's position, pair "
+         "predictions with detections, second round with low-score boxes",
+         "speed needs the same person in several frames; counts get steadier; half-hidden people are kept"],
+        ["<b>MOTA</b> [19]", "1 − (misses + false alarms + identity switches) ÷ people",
+         "the standard single number for multi-object tracking"],
+        ["<b>local density</b> [14]", "people/m² around each person (Gaussian, R = 0.7 m); 90th percentile of the zone",
+         "a zone average hides a packed spot in a half-empty area; the percentile ignores stray outliers"],
+        ["<b>proximity</b> [17]", "share of people with someone inside their personal radius, in spots of local "
+         "density ≥ 1.5", "close contact is how pressure builds; the gate keeps pairs of friends from raising the level"],
+        ["<b>occupancy, Fruin levels</b> [15]", "space people need by motion ÷ space available; Fruin's A–F levels "
+         "of service", "accounts for motion (walkers need about 3× the room); an established standard, so the levels "
+         "mean something outside this project"],
+        ["<b>worst metric, smoothing</b>", "the zone takes its worst metric's level; values are smoothed over frames",
+         "conservative: one sign of danger is enough; no flicker from one bad frame"],
+        ["<b>Macro-F1</b>", "F1 per level, averaged over levels",
+         "levels are mostly OK; Macro-F1 weighs a rare CRITICAL as much as OK, where accuracy would not"],
+    ]),
+    ("Compression and deployment", [
+        ["<b>FP32, INT8</b>", "32-bit floating point; 8-bit integers",
+         "INT8 weights take a quarter of the memory, and integer arithmetic is faster on CPUs and NPUs"],
+        ["<b>post-training static quantization</b> [23]", "converts the trained model to INT8 with activation ranges "
+         "measured on calibration images", "no retraining; quantization-aware training only pays off when the loss is "
+         "large, and ours is 0.3 points"],
+        ["<b>per-channel scales</b>", "a separate INT8 scale for each output channel",
+         "channels have very different ranges; one scale per layer would crush the small ones"],
+        ["<b>ONNX, ONNX Runtime</b>", "a portable model format and a fast engine for it",
+         "runs on x86 and ARM CPUs and many NPUs without PyTorch"],
+        ["<b>TorchScript</b>", "a PyTorch model saved with its code",
+         "one file with preprocessing, network and decoding for the Python pipeline"],
+    ]),
+]
+
 
 def build_html(d: dict, M) -> str:
     d.update(narratives(d, M))
@@ -51,7 +141,8 @@ def build_html(d: dict, M) -> str:
                "<code>crowdsense-run</code>). Notebooks 05 and 06 run the same steps for the demo."))
     add('<h2>Contents</h2><ol class="toc"><li>The detector</li><li>The tracker</li><li>From pixels to metres</li>'
         '<li>Speed and motion</li><li>Crowd metrics and levels</li><li>Results on real crowd video (MOT20)</li>'
-        '<li>Speed in practice</li><li>Is it ready for real use?</li><li>Appendix: how to run, terms, references</li>'
+        '<li>Speed in practice and INT8 compression</li><li>Is it ready for real use?</li>'
+        '<li>Appendix: how to run, terms and why we use them, references</li>'
         '</ol>')
 
     # -- 1 detector -------------------------------------------------------------------------------------------------
@@ -142,6 +233,15 @@ def build_html(d: dict, M) -> str:
         "people, and three out of four of its detections are real people. The count bias is positive because COCO's "
         "crowd regions contain people who are not annotated one by one: the detector finds some of them, and they "
         "count as extra.</p>")
+    fp32 = next((r for r in d.get("compression", []) if r["model"] == "FP32" and r["input px"] == "640"), None)
+    if fp32:
+        add(f'<div class="note"><b>The deployed model is about {100 * (float(fp32["AP50"]) - mini["AP50"]):.0f} '
+            "points better than this table.</b> Notebook 02 evaluates under bf16 mixed precision, the format it "
+            "trains in. bf16 keeps only 8 significant bits, so neighbouring heatmap cells can round to the same "
+            "value; such a flat peak passes the 3 × 3 peak search twice and gives a duplicate box. The exported model "
+            f"runs in full precision (FP32), where minival AP50 is <b>{float(fp32['AP50']):.3f}</b> instead of "
+            f"{mini['AP50']:.3f} (measured with ONNX Runtime, Section 7.1). The table keeps the notebook-02 numbers so "
+            "that every training run is compared in the same way.</div>")
 
     # -- 2 tracker --------------------------------------------------------------------------------------------------
     add("<h1>2. The tracker</h1>")
@@ -483,6 +583,46 @@ def speed_section(d, M) -> str:
         "drawing: a laptop GPU slows its clock down when it is only lightly loaded, which made one detection take "
         "about 26 ms instead of 5 when the two steps ran one after the other.</p>")
     add("<p class=\"small\">Measured on 12 December 2026 with nothing else running on the laptop.</p>")
+    add(compression_section(d, M))
+    return "\n".join(out)
+
+
+def compression_section(d, M) -> str:
+    """Section 7.1: the INT8 models of notebooks/07_model_compression.ipynb, for devices without a GPU."""
+    rows = d.get("compression") or []
+    if not rows:
+        return ""
+    f = lambda r, k: float(r[k])
+    ref = next(r for r in rows if r["model"] == "FP32" and r["input px"] == "640")
+    all8 = next((r for r in rows if r["model"].startswith("INT8, all") and r["input px"] == "640"), None)
+    dep = next(r for r in rows if r["model"].startswith("INT8, heads") and r["input px"] == "640")
+    out = ["<h2>7.1 Without a GPU: INT8 compression</h2>"]
+    add = out.append
+    add("<p>A crowd camera at a station gate or a ride queue would often run on a small computer beside it, with no "
+        "GPU. Notebook <code>07_model_compression</code> shrinks the detector for such devices with <b>post-training "
+        "static quantization</b> [23] in ONNX Runtime: the weights are stored as 8-bit integers, one scale per output "
+        "channel, and the activations as 8-bit integers whose ranges are measured on 300 training images. No "
+        "retraining is needed. The four convolutions of the two heads stay in 32-bit floating point (FP32): the "
+        "heatmap needs fine score steps to tell a person's peak from its neighbours, and quantizing the heads too "
+        + (f"costs {100 * -f(all8, 'ΔAP50'):.1f} AP50 points instead of {100 * -f(dep, 'ΔAP50'):.1f}." if all8 else
+           "costs several AP50 points.") + "</p>")
+    pick = [ref] + ([all8] if all8 else []) + [r for r in rows if r["model"].startswith("INT8, heads")]
+    add(M.table(["model", "input", "file", "GFLOPs", "AP50 (minival)", "Δ AP50", "CPU, 1 thread", "CPU, 4 threads"],
+                [[r["model"].replace("INT8, heads FP32", "INT8, heads in FP32"), f"{r['input px']} px",
+                  f"{f(r, 'file MB'):.2f} MB", f"{f(r, 'GFLOPs'):.1f}", f"{f(r, 'AP50'):.3f}",
+                  "–" if r is ref else f"{100 * f(r, 'ΔAP50'):+.1f}".replace("-", "−"),
+                  f"{f(r, 'CPU ms (1 thread)'):.1f} ms", f"{f(r, 'CPU ms (4 threads)'):.1f} ms"] for r in pick],
+                num_from=2))
+    add(f"<p>At 640 px the INT8 model is <b>{f(dep, 'smaller'):.1f}× smaller</b> "
+        f"({f(ref, 'file MB'):.1f} → {f(dep, 'file MB'):.1f} MB) and "
+        f"{f(ref, 'CPU ms (1 thread)') / f(dep, 'CPU ms (1 thread)'):.1f}× faster on one CPU core, for "
+        f"{100 * -f(dep, 'ΔAP50'):.1f} AP50 points; on four cores it runs at "
+        f"{1000 / f(dep, 'CPU ms (4 threads)'):.0f} frames per second. A smaller input trades accuracy for speed on a "
+        "weaker device: 512 px keeps most of the accuracy, while below 416 px small people are lost quickly. AP50 "
+        "here is measured in FP32 and INT8 by ONNX Runtime, which is why the FP32 value is higher than the bf16 "
+        "number of Section 1.6.</p>")
+    add('<p class="small">CPU: Intel Core i9-13900H laptop. A small ARM board is several times slower, so these times '
+        "are a lower bound for it; we had no board to measure on.</p>")
     return "\n".join(out)
 
 
@@ -512,25 +652,23 @@ def appendix(d, M) -> str:
         "python -I scripts/evaluate_mot.py --settings configs/settings.yaml runs/eval/settings_before.yaml\n"
         "python scripts/make_explainer_pdf.py</pre>")
     add("<p>Notebooks: <code>02_train_detector</code> trains and exports the detector, <code>03_results_analysis</code> "
-        "analyses it, <code>05_demo_pipeline</code> runs the whole pipeline on recorded clips with a dashboard, and "
-        "<code>06_live_demo</code> runs it live on a camera, a stream or a video file.</p>")
-    add("<h2>B. Terms</h2>")
-    add(table(["term", "meaning"], [
-        ["IoU", "intersection over union of two boxes: overlap area ÷ combined area; 1 = identical"],
-        ["precision, recall, F1", "share of detections that are real people; share of people detected; their "
-         "harmonic mean"],
-        ["AP50", "average precision at IoU ≥ 0.5: area under the precision–recall curve as the score threshold "
-         "moves; 1 is perfect"],
-        ["MR⁻²", "log-average miss rate over 0.01 to 1 false positives per image [20]; the usual pedestrian "
-         "detection measure, lower is better"],
-        ["MOTA", "multi-object tracking accuracy [19]: 1 − (misses + false positives + identity switches) ÷ people"],
-        ["ID switch", "an annotated person continues under a different track ID than before"],
-        ["Macro-F1", "F1 of each level, averaged over the levels, so rare levels count as much as common ones"],
-        ["homography", "the 3 × 3 matrix that maps image points on a flat floor to floor positions"],
-        ["Kalman filter", "a predictor-corrector that blends a motion model with noisy measurements [21]"],
-        ["Hungarian algorithm", "finds the pairing of tracks and detections with the largest total overlap [11]"],
-        ["EMA", "exponential moving average: new value = (1 − a) × old + a × measurement"]], num_from=9,
-        cls="compact"))
+        "analyses it, <code>05_demo_pipeline</code> runs the whole pipeline on recorded clips with a dashboard, "
+        "<code>06_live_demo</code> runs it live on a camera, a stream or a video file, and "
+        "<code>07_model_compression</code> makes the INT8 models of Section 7.1.</p>")
+    add("<p><b>Live demo with a laptop camera or a phone</b> (notebook 06, parameter <code>SOURCE</code>). On Linux or "
+        "Windows directly, <code>SOURCE = 0</code> is the first camera. Under WSL2, Linux cannot see the laptop "
+        "camera: run <code>python scripts\\webcam_stream.py</code> with Python on Windows (it needs "
+        "<code>opencv-python</code>), which serves the camera as an MJPEG stream, and set <code>SOURCE = "
+        "\"http://&lt;windows-ip&gt;:8080/video\"</code>; inside WSL, <code>ip route show default</code> prints that "
+        "address. A black picture means the camera's privacy shutter or the vendor's privacy mode is on. A phone with "
+        "an IP camera app (such as IP Webcam on Android) works the same way with the phone's address. Public and "
+        "campus Wi-Fi usually block traffic between devices: connect the computer to the phone's hotspot instead. For "
+        "a real-world test, record a clip with the phone fixed high above the area and run it through notebook 05 "
+        "(Section 8.3 shows why the camera position matters).</p>")
+    add("<h2>B. Terms, and why we use them</h2>")
+    for title, rows in TERMS:
+        add(f"<h3>{title}</h3>")
+        add(table(["term", "what it is", "why we use it"], rows, num_from=9, cls="compact terms"))
     add("<h2>C. References</h2>")
     refs = ["X. Zhou, D. Wang, P. Krähenbühl. Objects as Points. arXiv:1904.07850, 2019.",
             "Z. Liu et al. Training-Time-Friendly Network for Real-Time Object Detection (TTFNet). AAAI 2020.",
@@ -556,10 +694,15 @@ def appendix(d, M) -> str:
             "EURASIP Journal on Image and Video Processing, 2008.",
             "P. Dollár et al. Pedestrian Detection: An Evaluation of the State of the Art. TPAMI 2012.",
             "R. E. Kalman. A New Approach to Linear Filtering and Prediction Problems. Journal of Basic Engineering, "
-            "1960."]
+            "1960.",
+            "S. Shao et al. CrowdHuman: A Benchmark for Detecting Human in a Crowd. arXiv:1805.00123, 2018.",
+            "B. Jacob et al. Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only "
+            "Inference. CVPR 2018.",
+            "S. Zhang, R. Benenson, B. Schiele. CityPersons: A Diverse Dataset for Pedestrian Detection. CVPR 2017.",
+            "K. He, R. Girshick, P. Dollár. Rethinking ImageNet Pre-training. ICCV 2019."]
     add('<ol class="small">' + "".join(f"<li>{M.esc(r)}</li>" for r in refs) + "</ol>")
     add("<p class=\"small\">MOT20 video frames © MOTChallenge, CC BY-NC-SA 3.0. COCO annotations © COCO Consortium, "
-        "CC BY 4.0.</p>")
+        "CC BY 4.0. Stock clips of Section 8.3: Pexels, Pexels licence.</p>")
     return "\n".join(out)
 
 
@@ -855,6 +998,8 @@ def readiness(d: dict, M, info: dict, t: dict) -> str:
              if f"detector {size0}" in rep["levels"][new].get(n, {})]
     acc = [a["accuracy"] for a in agree]
     sp = card["speed"]
+    dep8 = next((r for r in d.get("compression", []) if r["model"].startswith("INT8, heads") and r["input px"] == "640"),
+                None)
     out = ["<h1>8. Is it ready for real use?</h1>"]
     add = out.append
     add('<div class="note good"><b>Verdict.</b> Ready for a supervised pilot: a second pair of eyes for staff who '
@@ -866,7 +1011,9 @@ def readiness(d: dict, M, info: dict, t: dict) -> str:
     add(f"<li><b>Speed.</b> {sp['GPU ms (AMP)']:.1f} ms per frame for the detector on a laptop GPU and about "
         f"{M.LIVE['pipeline_ms']:.0f} ms for everything else; the live demo keeps up with 25 fps video. On a CPU "
         f"alone the detector takes {sp['CPU ms (fp32)']:.0f} ms, about "
-        f"{1000 / (sp['CPU ms (fp32)'] + M.LIVE['pipeline_ms']):.0f} frames per second.</li>")
+        f"{1000 / (sp['CPU ms (fp32)'] + M.LIVE['pipeline_ms']):.0f} frames per second"
+        + (f"; the INT8 model takes {float(dep8['CPU ms (4 threads)']):.0f} ms on four CPU cores and is "
+           f"{float(dep8['smaller']):.1f}× smaller (Section 7.1)" if dep8 else "") + ".</li>")
     add(f"<li><b>Tracking.</b> MOTA {min(g):.3f}–{max(g):.3f} with perfect detections (Section 6.4): the tracker "
         "itself is not the weak link.</li>")
     add("<li><b>Detector output cleaned up.</b> Second boxes on half-hidden people, which made crowds look denser "
@@ -898,7 +1045,8 @@ def readiness(d: dict, M, info: dict, t: dict) -> str:
         + "It assumes people 1.70 m tall and a 60° field of view; children, a zoom lens or a fisheye break it.</li>")
     add("<li><b>Scene assumptions.</b> A flat floor (no stairs or slopes) and one camera per area: people seen by "
         "two cameras are counted twice if their zones overlap.</li></ol>")
-    add("<h2>8.3 Before using it at a venue</h2>")
+    add(field_test(d, M))
+    add("<h2>8.4 Before using it at a venue</h2>")
     add(table(["step", "how", "pass mark"], [
         ["1. Mount the camera high", "4–8 m up, looking down 30–45°, so that fewer people hide others", "people's "
          "feet visible in most of the zone"],
@@ -912,15 +1060,74 @@ def readiness(d: dict, M, info: dict, t: dict) -> str:
          "<code>score_levels.py</code>", "Macro-F1 ≥ 0.8"],
         ["6. Adjust", "change thresholds per zone in the camera file where the labels disagree, then score again",
          "no labelled CROWDED or CRITICAL time reported as OK"],
-        ["7. Run", "a computer with a GPU for 25 fps (a CPU alone manages about 20); keep the CSV log and store no "
-         "video unless needed", "keeps up with the camera"]], num_from=9))
-    add("<h2>8.4 What would improve the detector most</h2><ul>"
+        ["7. Run", "a computer with a GPU for 25 fps, or the INT8 model on a CPU (Section 7.1); keep the CSV log "
+         "and store no video unless needed", "keeps up with the camera"]], num_from=9))
+    add("<h2>8.5 What would improve the detector most</h2><ul>"
         "<li><b>Crowd training data.</b> Images of dense crowds with both full-body and visible-part boxes "
         "(CrowdHuman) would teach the detector the people it now misses; it could not be downloaded for this project.</li>"
         "<li><b>A threshold per input size.</b> The score threshold was chosen at 640 px; larger inputs give better "
         "boxes but lower scores (Section 6.1), so each size needs its own threshold, chosen on COCO minival.</li>"
         "<li><b>Heads instead of bodies in very dense crowds.</b> There often little more than heads is visible; a "
         "head detector or a density map is the usual answer.</li></ul>")
+    return "\n".join(out)
+
+
+# Stock clips run through notebook 05 (runs/demo_queue, runs/demo_dense, runs/demo_critical): scene, camera, and
+# whether the camera looks down on the people from a fixed, raised position as CrowdSense assumes.
+FIELD_CLIPS = {
+    "pexels_6229548": ("queue along a shopping street, daytime", "hand-held, eye level", False),
+    "pexels_856125": ("crowd in front of a fairground ride, night", "hand-held, eye level", False),
+    "pexels_3701058": ("crowd at an airport boarding gate", "eye level", False),
+    "pexels_4196258": ("packed pedestrian street", "slightly raised, eye level", False),
+    "pexels_19743475": ("crowd waiting at a crossing (Shibuya)", "fixed, raised, across the street", True),
+    "pexels_15007111": ("busy shopping mall", "fixed, from an upper floor", True),
+    "MOT20-05-critical": ("dense plaza at night: the densest 30 s of MOT20-05", "fixed, about 8 m up; camera file",
+                          True),
+}
+
+
+def field_test(d, M) -> str:
+    """Section 8.3: the demo pipeline on stock footage, to see how the camera position decides the result."""
+    rows = [(k, d["field"][k]) for k in FIELD_CLIPS if k in d.get("field", {})]
+    if not rows:
+        return ""
+    f = lambda r, k: float(r[k])
+    out = ["<h2>8.3 A test on footage like a ride queue</h2>"]
+    add = out.append
+    add("<p>There is no annotated video of a ride queue, so we ran notebook 05 on free stock clips from Pexels of "
+        "queues and dense crowds, and on the densest 30 seconds of MOT20-05. The floor was estimated from the people, "
+        "except for MOT20-05, which used its camera file. The table gives the mean and largest number of people in "
+        "the zone and the share of time at each level.</p>")
+    table_rows = []
+    for k, r in rows:
+        scene, cam, _ = FIELD_CLIPS[k]
+        shares = " · ".join(f"{lv} {f(r, f'% time {lv}'):.0f}%" for lv in M.LEVELS if f(r, f"% time {lv}") >= 0.5)
+        table_rows.append([scene, cam, f"{f(r, 'people (mean)'):.0f} / {f(r, 'people (max)'):.0f}",
+                           f"{f(r, 'local density /m²'):.1f}", shares])
+    add(M.table(["scene", "camera", "levels (share of time)", "people (mean / max)", "local density /m²"],
+                [[a, b, e, c, dd] for a, b, c, dd, e in table_rows], num_from=3, cls="compact"))
+    eye = [k for k, _ in rows if not FIELD_CLIPS[k][2]]
+    eye_ok = [k for k in eye if f(d["field"][k], "% time OK") >= 90]
+    crit = {k: f(d["field"][k], "% time CRITICAL") for k, _ in rows if FIELD_CLIPS[k][2]}
+    add("<ul><li><b>The detector works on all of them:</b> it finds the people in the queue, in the dark at the "
+        "fairground and in the mall seen from above.</li>"
+        f"<li><b>The camera position decides the levels.</b> {len(eye_ok)} of the {len(eye)} clips filmed at eye "
+        "level stay OK almost all the time, even the visibly packed boarding gate and street queue. From eye level all "
+        "heads line up near the horizon, so the floor estimate of Section 3.2 cannot tell near from far: the 1–2 m "
+        "wide queue spreads over hundreds of m² on the floor plan and its density comes out far too low. A hand-held "
+        "camera also moves, which breaks a floor estimated in the first seconds.</li>"
+        "<li><b>From a fixed, raised camera the levels follow the scene.</b> The mall is mostly BUSY"
+        + (f"; the crowd waiting at the crossing reaches {M.chip('CRITICAL')} {crit['pexels_19743475']:.0f}% of the "
+           "time, while it is packed at the kerb" if "pexels_19743475" in crit else "")
+        + (f"; the densest part of MOT20-05 is {M.chip('CRITICAL')} {crit['MOT20-05-critical']:.0f}% of the time"
+           if "MOT20-05-critical" in crit else "") + ".</li>"
+        "<li><b>For a ride queue</b>, mount the camera high above the queue lane, calibrate it with measured floor "
+        "points (Section 3.1) and make the zone the lane itself. In a queue, standing close is normal (Fruin's levels "
+        "of service for queues allow much less space per person than for walkways [15]), so the queue zone needs its "
+        "own thresholds, above all for proximity (<code>overrides</code> in the camera file). We could not test "
+        "this: no free footage of a ride queue filmed from above was available.</li></ul>")
+    add('<p class="small">Clips: Pexels (Pexels licence); MOT20-05 © MOTChallenge, CC BY-NC-SA 3.0. Results in '
+        "<code>runs/demo_queue</code>, <code>runs/demo_dense</code> and <code>runs/demo_critical</code>.</p>")
     return "\n".join(out)
 
 

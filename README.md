@@ -9,8 +9,9 @@ people have enough room for the space they are in and how fast they are moving. 
 | [1. Introduction](#1-introduction) | the problem and the goal |
 | [2. About the Dataset](#2-about-the-dataset) | COCO 2017 persons, crowded subset |
 | [3. Methods](#3-methods) | detector, training recipe, crowd metrics |
-| [4. Performance Analysis](#4-performance-analysis) | evaluation protocol and results |
-| [5. Coding](#5-coding) | repository layout, setup, how to run |
+| [4. Performance Analysis](#4-performance-analysis) | evaluation protocol, results, compression, field test |
+| [5. Coding](#5-coding) | repository layout, setup, how to run, live demo with a camera or phone |
+| [6. Terms explained](#6-terms-explained) | every technical term, and why we use it (e.g. why AP50) |
 
 ---
 
@@ -169,60 +170,99 @@ difference 2e-16).
 ### 4.2 Results
 
 > Results come from `runs/detector/<run>/summary.json` and `model_card.json`, written by notebook 02. Notebook 03
-> builds the comparison table and figures. Fill the tables in after training.
+> builds the comparison table and figures. (The [terms and the reasons for each measure](#6-terms-explained) are
+> explained in Section 6.)
 
-**Baseline** (WIDTH 0.75, 640 px, 80 epochs):
+**Baseline** (WIDTH 0.75, 640 px, 80 epochs, best epoch 70, 4.8 h of training):
 
-| split | AP50 ↑ | MR⁻² ↓ | recall ↑ | F1 @ threshold ↑ |
-|---|---|---|---|---|
-| minival | | | | |
-| test | | | | |
+| split | AP50 ↑ | MR⁻² ↓ | recall (any score) ↑ | precision @ thr ↑ | recall @ thr ↑ | F1 @ thr ↑ |
+|---|---|---|---|---|---|---|
+| minival (1,000 images, 8,371 people) | 0.710 | 0.729 | 0.871 | 0.739 | 0.682 | 0.709 |
+| test (944 images, 8,056 people) | **0.720** | **0.723** | 0.872 | 0.759 | 0.683 | **0.719** |
 
-**Counting** (test, at the counting threshold; from `crowd_breakdown_test.csv`). On images with crowd regions part of
-the error is real people COCO left unannotated, so the first row is the fair counting score:
+The operating threshold is 0.352, the best F1 on minival. At that threshold the detector finds about two thirds of
+the annotated people, and three out of four of its detections are real people.
+
+> **These AP numbers understate the deployed model by about 3 points.** Notebook 02 evaluates under bf16 mixed
+> precision (`torch.autocast`). bf16 keeps only 8 significant bits (2–3 decimal digits), so neighbouring heatmap cells round to the same
+> value, flat peaks survive the 3×3 peak search twice, and about 650 duplicate detections appear on minival. The
+> exported model runs in full precision (FP32), where minival AP50 is **0.736** instead of 0.710 (measured with ONNX
+> Runtime in notebook 07). The tables keep the notebook-02 numbers so that every run is compared in the same way.
+
+**Counting** (test, at the counting threshold 0.34; from `crowd_breakdown_test.csv`). On images with crowd regions
+much of the error is real people COCO left unannotated, so the first row is the fair counting score:
 
 | test images | images | AP50 ↑ | count MAE ↓ | count bias |
 |---|---|---|---|---|
-| without crowd regions | | | | |
-| with crowd regions | | | | |
-| all | | | | |
+| without crowd regions | 717 | 0.682 | **2.07** | −0.40 |
+| with crowd regions | 227 | 0.777 | 20.25 | +19.17 |
+| all | 944 | 0.720 | 6.44 | +4.30 |
 
-**Speed and size** (RTX 4070 Laptop, batch 1, network + decoding):
+On images where every person is annotated the count is off by about 2 people (median relative error 25%), with
+almost no bias. On images with crowd regions the detector "over-counts" by 19: these are mostly people inside the
+crowd regions that the annotators did not box one by one.
 
-| params | GFLOPs @ 640 | GPU ms | CPU ms |
-|---|---|---|---|
-| 2.45 M | 11.8 | | |
+**Speed and size** (batch 1, network + decoding, 640 px):
 
-**Ablations.** Each row changes one setting from the reference. All runs use 10k images and 40 epochs, compared on
-minival.
+| params | GFLOPs | file | GPU (RTX 4070 Laptop), bf16 | GPU, FP32 | CPU (i9-13900H), PyTorch FP32 | CPU, ONNX Runtime FP32, 4 threads |
+|---|---|---|---|---|---|---|
+| 2.45 M | 11.8 | 9.8 MB | 5.5 ms | 6.2 ms | 47 ms | 32 ms |
 
-| run | change | minival AP50 | minival MR⁻² |
-|---|---|---|---|
-| abl_ref | none | | |
-| abl_no_mosaic | no mosaic | | |
-| abl_center_reg | centre-only box regression (vs TTFNet Gaussian area) | | |
-| abl_w050 | width 0.5 (1.1 M params) | | |
-| abl_w100 | width 1.0 (4.3 M params) | | |
-| abl_size512 | 512 px input | | |
-| abl_lr2e3 | learning rate 2e-3 | | |
-| abl_more_data | train on images with ≥ 2 people (~38k) | | |
+**Input size.** The experiment we ran instead of the planned ablations (see below):
 
-Some comparisons come free with every run:
+| | train size | test size | GFLOPs | minival AP50 | minival MR⁻² | recall (any score) |
+|---|---|---|---|---|---|---|
+| baseline | 640 | 512 | 7.5 | 0.693 | 0.722 | 0.832 |
+| **baseline (chosen)** | 640 | **640** | 11.8 | 0.710 | 0.729 | 0.871 |
+| baseline | 640 | 800 | 18.4 | 0.720 | 0.730 | 0.899 |
+| baseline | 640 | 960 | 26.4 | 0.705 | 0.746 | 0.914 |
+| train800 (retrained) | 800 | 800 | 18.4 | 0.710 | 0.722 | 0.866 |
 
-- **EMA vs raw weights:** `AP50` vs `AP50_raw` in `metrics.csv`.
-- **Test input size:** a 512/640/800/960 px sweep in `input_size_sweep_minival.csv`.
+- Testing the 640 px model at 800 px gains 1 point of AP50 for 56% more compute. Retraining at 800 px (`train800`,
+  70 epochs, 5.9 h) gains nothing on COCO (test AP50 0.714 vs 0.720).
+- On MOT20 crowd video at 640 px, train800 is slightly worse: AP50 (half-visible) 0.779 vs 0.798, people found 84%
+  vs 87%, crowd level correct 83% vs 85% of frames. **The baseline at 640 px stays the default.**
+
+**Ablations not run.** The planned one-change ablations (no mosaic, centre-only box regression, width 0.5 and 1.0,
+512 px training, learning rate 2e-3, more training images) did not fit in the three-week budget, since each full run
+takes 5–6 GPU hours. Their commands are in [notebooks/README.md](notebooks/README.md). Two comparisons come free with
+every run: EMA vs raw weights (`AP50` vs `AP50_raw` in `metrics.csv`) and the test input-size sweep above
+(`input_size_sweep_minival.csv`).
 
 ### 4.3 Error analysis
 
-Notebook 03 reports:
+Notebook 03 breaks the test results down (figures in `runs/analysis/`).
 
-- precision–recall and miss-rate–FPPI curves;
-- recall by person height and by visibility;
-- false positives split into duplicates, poor localisation and background;
-- per-image counting error;
-- the images with the largest counting errors.
+**Who is missed: small and hidden people.** Recall on the test split, by person height (in pixels at 640 px input)
+and by visibility (visible keypoints / 17):
 
-Add its figures (from `runs/analysis/`) here, with a short interpretation of each.
+| person height | < 8 px | 8–16 | 16–32 | 32–64 | 64–128 | > 128 px |
+|---|---|---|---|---|---|---|
+| people | 151 | 577 | 1,240 | 1,939 | 1,909 | 2,240 |
+| recall, any score | 0.29 | 0.58 | 0.77 | 0.87 | 0.94 | 0.98 |
+| recall at the threshold | 0.16 | 0.40 | 0.58 | 0.69 | 0.76 | 0.78 |
+
+| visible | 0–25% | 25–50% | 50–75% | 75–100% |
+|---|---|---|---|---|
+| recall, any score | 0.92 | 0.98 | 0.98 | 0.99 |
+| recall at the threshold | 0.43 | 0.75 | 0.88 | 0.95 |
+
+- People under 16 px tall are mostly missed: at that size a person covers fewer than 4 output cells.
+- Hidden people are *found* (recall 0.92 at any score) but with **low scores**, so at the threshold only 43% of the
+  mostly hidden people are kept. Lowering the threshold would find them but also add false alarms. This is the
+  trade-off the F1 threshold settles.
+
+**False positives.** Of the detections above the threshold that match no person: 51% are on background (no
+person there, or an unlabelled one), 26% are poor localisation (a real person, but the box overlaps it by less than
+IoU 0.5), and 22% are duplicates (a second box on an
+already-matched person; the second-box filter of Section 3.3 removes most of these in the pipeline).
+
+**Counting.** On images where every person is annotated, the mean absolute count error is 2.1 people and the median
+relative error 25%. Notebook 03 also tried two other count estimators (scaling the count, and a regression on the
+score histogram) at 640, 800 and 960 px. The score histogram has a lower average error (minival 2.02 vs 2.20), but it
+under-counts the denser images with 10 or more people by 1.6 people on average, where the plain threshold is almost
+unbiased (+0.3). For a safety system a lower average bought by under-counting crowds is the wrong trade, so the rule
+in notebook 03 rejects it and the pipeline keeps the plain threshold at 640 px.
 
 ### 4.4 Results on real crowd video (MOT20)
 
@@ -247,6 +287,79 @@ figures in [docs/CrowdSense_explainer.pdf](docs/CrowdSense_explainer.pdf)). At 6
 - Not measured yet: levels against hand-labelled clips (`scripts/score_levels.py`), a measured calibration and a
   walk test in the demo venue.
 
+### 4.5 Model compression for embedded devices
+
+Many places where crowds gather (a station gate, a ride queue) would run CrowdSense on a small computer next to the
+camera, without a GPU. Notebook 07 ([07_model_compression.ipynb](notebooks/07_model_compression.ipynb)) makes the
+detector smaller and faster for such CPU-only devices and measures what it costs in accuracy.
+
+**Method: post-training static INT8 quantization** with ONNX Runtime, so no retraining is needed.
+- Weights are stored as 8-bit integers per output channel (QInt8). Activations are 8-bit (QUInt8), with ranges set by
+  running 300 training images through the model (MinMax calibration). The format is QDQ (quantize/dequantize nodes),
+  which most runtimes and NPUs understand.
+- The 4 convolutions of the two **heads stay in FP32**. Quantizing them too loses 4.9 AP50 points, because the
+  heatmap needs fine score steps to separate a person's peak from its neighbours. Keeping them in FP32 costs only
+  0.16 MB.
+
+**Results** (minival, 640 px; AP50 measured in FP32/INT8 by ONNX Runtime; CPU: Intel i9-13900H):
+
+| model | file | AP50 | Δ AP50 | CPU 1 thread | CPU 4 threads |
+|---|---|---|---|---|---|
+| FP32 | 9.81 MB | 0.736 | – | 97.9 ms | 32.0 ms |
+| INT8, all layers | 2.64 MB | 0.688 | −4.9 points | 57.5 ms | 26.9 ms |
+| **INT8, heads FP32 (deployed)** | **2.80 MB** | **0.734** | **−0.3 points** | 67.6 ms | 26.3 ms (38 fps) |
+
+**3.5× smaller and 1.4× faster on one CPU core** (1.2× on four), for 0.3 AP50 points. On top of that, a smaller
+input trades accuracy for speed on weaker devices (INT8 with FP32 heads):
+
+| input | GFLOPs | AP50 | Δ AP50 vs FP32 640 | CPU 1 thread | CPU 4 threads |
+|---|---|---|---|---|---|
+| 640 px | 11.8 | 0.734 | −0.3 | 67.6 ms | 26.3 ms |
+| 512 px | 7.5 | 0.712 | −2.4 | 42.6 ms | 19.8 ms |
+| 416 px | 5.0 | 0.671 | −6.6 | 27.8 ms | 13.3 ms |
+| 320 px | 2.9 | 0.608 | −12.9 | 16.8 ms | 6.1 ms |
+
+- **Recommendation:** INT8 at 640 px where the CPU allows it, 512 px for slower boards. Below 416 px small people are
+  lost quickly. We had no embedded board to measure on: a small ARM board's CPU is several times slower than this
+  laptop CPU, so these times are a lower bound for it.
+- The INT8 models are in `runs/detector/baseline/compressed/` (`detector_int8_<size>.onnx`), with the full table in
+  `compression_results.csv`.
+
+### 4.6 Test on footage from outside the benchmarks
+
+To see how CrowdSense behaves on scenes like a ride queue, we ran notebook 05 on free stock clips from
+[Pexels](https://www.pexels.com) (Pexels licence) and on the densest 30 s of MOT20-05. Results are in
+`runs/demo_queue/`, `runs/demo_dense/` and `runs/demo_critical/`.
+
+| scene | camera | people (mean / max) | local density /m² | levels (share of time) |
+|---|---|---|---|---|
+| queue along a shopping street | hand-held, eye level | 19 / 25 | 1.1 | OK 100% |
+| crowd in front of a fairground ride, night | hand-held, eye level | 21 / 34 | 1.5 | OK 93%, BUSY 7% |
+| crowd at an airport boarding gate | eye level | 14 / 21 | 1.2 | OK 100% |
+| packed pedestrian street | slightly raised | 33 / 43 | 1.3 | OK 100% |
+| busy shopping mall | fixed, from an upper floor | 119 / 185 | 2.2 | OK 22%, BUSY 78% |
+| crowd waiting at a crossing (Shibuya) | fixed, raised, across the street | 49 / 105 | 2.6 | OK 2%, BUSY 21%, CROWDED 66%, **CRITICAL 11%** |
+| dense plaza at night (MOT20-05, densest 30 s) | fixed, about 8 m up, camera file | 183 / 226 | 3.9 | CROWDED 74%, **CRITICAL 26%** |
+
+The floor was estimated from the people in each clip, except for MOT20-05, which used its camera file
+(`configs/cameras/mot20-05.yaml`, itself estimated from the annotated people, not measured).
+
+- **The detector works on all of them:** it finds the people in the queue, in the dark at the fairground and in the
+  mall seen from above, at 5–8 ms per frame.
+- **The camera position decides the levels.** Every clip filmed at eye level stays OK, even the visibly packed
+  boarding gate and street queue. From eye level all heads line up near the horizon, so the floor estimate cannot
+  tell near from far: the 1–2 m wide queue spreads over 469 m² on the floor plan and its density comes out far too
+  low. A hand-held camera also moves, which breaks a floor estimated in the first seconds.
+- **From a fixed, raised camera the levels follow the scene.** The mall is BUSY. The crowd waiting at the crossing
+  reaches CROWDED and, while it is packed at the kerb, CRITICAL: 72% of the people there have someone within their
+  personal radius. The densest part of MOT20-05 is CRITICAL 26% of the time, through local density above 4
+  people/m² and proximity.
+- **For a ride queue:** mount the camera high above the queue lane, calibrate it with measured floor points
+  (Section 5.5) and make the zone the lane itself. In a queue, standing close is normal (Fruin's levels of service
+  for queues allow much less space per person than for walkways), so the queue zone needs its own thresholds,
+  above all for proximity (`overrides` in the camera file). We could not test this: no free footage of a ride queue
+  filmed from above was available.
+
 ## 5. Coding
 
 ### 5.1 Repository layout
@@ -263,11 +376,13 @@ notebooks/        person detector, trained from scratch
   README.md                   detailed guide: timings, ablation commands, Kaggle
 scripts/          calibrate.py (camera calibration and check) · evaluate_mot.py (MOT20 evaluation)
                   score_levels.py (levels against hand labels) · make_explainer_pdf.py (docs/CrowdSense_explainer.pdf)
-                  generators of notebooks 04–06 and of the Kaggle notebook
+                  webcam_stream.py (laptop camera as a stream, for WSL)
+                  generators of notebooks 04–07 and of the Kaggle notebook
 src/crowdsense/   pipeline modules: detector, tracker, geometry, motion, metrics, evaluation, pipeline
 configs/          settings.yaml (thresholds) · cameras/*.yaml (zones, calibration)
 tests/            unit tests for geometry, calibration, motion, metrics, tracker, evaluation, pipeline
-docs/             PLAN.md (roadmap) · TASKS.md (3-week task split)
+docs/             CrowdSense_explainer.pdf (every step with diagrams and results)
+                  CrowdSense_presentation.pptx (slides) · PLAN.md (roadmap) · TASKS.md (3-week task split)
 data/, runs/      datasets and training outputs (git-ignored)
 ```
 
@@ -313,6 +428,26 @@ crowdsense-run --source video.mp4 --camera configs/cameras/hall.yaml --output ru
 crowdsense-run --source 0 --show      # a webcam; without --camera the floor is estimated from the people
 ```
 
+**Live demo with a laptop camera or a phone** (notebook 06, parameter `SOURCE`):
+
+- **Linux or Windows directly:** `SOURCE = 0`, the first camera.
+- **Windows with WSL2:** Linux under WSL cannot see the laptop camera. Run the small streaming server with Python on
+  *Windows* (it needs `pip install opencv-python` there). It serves the camera over HTTP as an MJPEG stream:
+  ```
+  python scripts\webcam_stream.py          # prints the stream address; --camera 1 for a second camera
+  ```
+  Then use `SOURCE = "http://<windows-ip>:8080/video"`, where `<windows-ip>` is what
+  `ip route show default | awk '{print $3}'` prints inside WSL. If the page stays black, the camera's privacy shutter
+  or the vendor's camera privacy mode is on (the server prints a warning). If WSL cannot connect, Windows Firewall
+  is blocking that Python: allow it for private networks.
+- **A phone:** install an IP camera app (for example IP Webcam on Android), start its server and use
+  `SOURCE = "http://<phone-ip>:8080/video"`. The phone and the computer must reach each other. Home Wi-Fi works.
+  Public and campus Wi-Fi usually block traffic between devices, so there connect the computer to the phone's
+  hotspot (the video then stays local and uses no mobile data).
+- **For a real-world test** (a queue, an entrance), it is better to *record* a clip with the phone fixed high above
+  the area and process it afterwards with notebook 05 (`VIDEOS`, plus `CAMERAS` for a calibrated camera); see
+  Section 4.6 for why the camera position matters.
+
 Calibrate a camera from at least four floor points measured in metres (CSV `u,v,x,y`), then check it against
 distances measured separately (CSV `u1,v1,u2,v2,metres`, target ±10%):
 
@@ -329,6 +464,70 @@ Macro-F1 and the confusion matrix.
 training videos (downloaded to `data/mot20/`), and `python scripts/make_explainer_pdf.py` rebuilds
 [docs/CrowdSense_explainer.pdf](docs/CrowdSense_explainer.pdf), which explains every step with diagrams and results.
 
+## 6. Terms explained
+
+Every technical term used above, what it means, and **why we chose it**.
+
+### 6.1 Measuring the detector
+
+| term | what it is | why we use it |
+|---|---|---|
+| **IoU** (intersection over union) | overlap area of two boxes ÷ the area they cover together; 1 = identical | Decides whether a detection "hit" a person. It does not depend on size, so a 20 px and a 400 px person are judged alike. |
+| **Precision, recall, F1** | precision = share of detections that are real people; recall = share of people that were detected; F1 = their harmonic mean | Precision says how far an alarm can be trusted, recall how many people the count misses. F1 is high only when both are, so the threshold with the best F1 on minival (0.352) becomes the operating threshold. |
+| **AP50** | average precision at IoU ≥ 0.5: the area under the precision–recall curve traced by lowering the score threshold step by step; 1 is perfect | *Why AP and not one threshold:* it scores the model over all thresholds, so comparing two runs does not depend on where a threshold happens to sit. *Why IoU 0.5 and not COCO's stricter AP@[0.5:0.95]:* CrowdSense needs to know that a person is there and roughly where they stand; a box a few pixels too wide changes nothing on the floor plan. A stricter IoU rewards pixel-perfect boxes we never use, and punishes boxes of half-hidden people whose true outline nobody knows (annotators disagree there too). *Why it is comparable:* crowd and pedestrian benchmarks (CrowdHuman, CityPersons) report AP at IoU 0.5. |
+| **MR⁻²** (log-average miss rate) | the share of people missed, averaged in log space at 9 false-alarm rates between 0.01 and 1 per image; lower is better | The standard measure of pedestrian detection (Caltech, CityPersons, CrowdHuman). AP is dominated by the easy, confident part of the curve. MR⁻² looks at the region of few false alarms where a deployed system runs, and it counts misses, the expensive error in crowd safety: an under-count hides danger. |
+| **Recall at any score** | the share of people that get a detection at some score | The ceiling of what a lower threshold could recover. 0.87 here against 0.68 at the threshold shows that most misses are people with low scores, not people the model never sees. |
+| **Count MAE and bias** | mean absolute difference between counted and annotated people per image; bias = mean signed difference (+ = too many) | The pipeline uses counts and positions, not AP. MAE says how far off a count is. The bias says whether it under- or over-counts, which matters for safety: under-counting is worse. |
+| **minival and test split** | minival: 1,000 training images held out; test: COCO val2017, used once at the end | Every choice (epoch, threshold, input size, count estimator) is made on minival, so the test numbers are not tuned to the test images and honestly estimate how the model does on new ones. |
+| **Ignore regions** (`iscrowd`) | areas that COCO marks as a crowd without boxing each person | Penalising detections there would teach the model that real people are background. Ignoring them keeps both training and scoring fair. |
+| **Ablation** | a run that changes exactly one setting from a reference run | Isolates the effect of one design choice. |
+
+### 6.2 The detector
+
+| term | what it is | why we use it |
+|---|---|---|
+| **Anchor-free centre heatmap** (CenterNet / TTFNet) | for every 4 × 4 px cell, a score for "a person's centre is here" plus the distances to the four sides of the box | One peak per person gives fast, simple decoding, with no anchor boxes to tune. It suits many small people standing close together. |
+| **NMS** (non-maximum suppression) | the usual post-processing step that deletes a box when it overlaps a box with a higher score | We do *not* use it. In a crowd, heavily overlapping boxes are often two different people, and NMS would delete one of them. Heatmap peaks already give one detection per person. |
+| **Stride 4** | the output grid is 4× coarser than the input (160 × 160 cells for 640 px) | At stride 8, 11% of the people have their centre in the same or a neighbouring cell as someone else and could merge. At stride 4 it is 2.3%. |
+| **CSP, SPP, FPN** | CSP stage: half the channels go through the residual blocks, half skip them. SPP: max-pools of several sizes for wide context. FPN: a top-down path that brings deep features back to the fine grid | CSP keeps most of the accuracy for about half the compute. SPP lets a cell see enough context for big, close-up or half-hidden people. FPN gives small people a fine output grid with deep features. |
+| **Focal loss** | a cross-entropy that down-weights easy, already-confident cells | 25,600 cells per image, almost all background. Without it the easy background dominates the loss and the few person centres are learnt slowly. |
+| **GIoU loss** | 1 − generalised IoU between the predicted and the true box | Trains the boxes on the same overlap idea used for scoring. It does not depend on box size, so small and large people count equally. |
+| **TTFNet Gaussian targets** | box regression trained on every cell inside a person's Gaussian, weighted by it, not only on the centre cell | Many more training signals per person, which makes training converge in fewer epochs (Liu et al., 2020). That matters when training from scratch on a short schedule. |
+| **Mosaic augmentation** | four training images cut and joined into one | More people, scales and backgrounds per batch. It is switched off for the last 10 epochs so the model finishes on normal images. |
+| **EMA weights** | an exponential moving average of the weights over the training steps | Smoother and usually more accurate than the weights of the last step, at no extra cost. It is the model we keep. |
+| **Mixed precision (bf16)** | 16-bit "brain float" arithmetic for most of the training | Faster and uses less GPU memory, with the same range as FP32, so training stays stable. Its coarse rounding costs about 3 AP50 points at evaluation (Section 4.2), so the exported model runs in FP32. |
+| **Training from scratch** | all weights start random (Kaiming initialisation); no pretrained weights | A project rule. He et al. (2019) showed it reaches the accuracy of pretrained models given normalisation and a long enough schedule. |
+| **Parameters, GFLOPs** | the number of learned weights (2.45 M); billions of multiply-adds per image (11.8 at 640 px) | Hardware-independent measures of size and compute. They decide whether the model fits a small device's memory and how fast it can run there. |
+| **Latency, fps** | the time per frame in milliseconds; frames per second | A camera delivers 25–30 frames per second, and the whole pipeline must keep up for live use. |
+
+### 6.3 From people to crowd levels
+
+| term | what it is | why we use it |
+|---|---|---|
+| **Foot point** | the bottom-centre of a person's box | It is the only point of a standing person that lies on the floor, so it is the point the homography can place. |
+| **Homography** | a 3 × 3 matrix that maps image pixels on a flat floor to floor positions in metres | Perspective makes distant people look packed together. On the floor in metres, density and distances mean the same everywhere in the image. |
+| **Calibration from the people** | estimating the camera's height and tilt from how big upright people look at different heights in the image, assuming they are 1.70 m tall | Works without measuring anything at the venue. It needs a fixed camera that looks down on the people (Section 4.6). |
+| **Tracker** (Kalman filter, Hungarian matching, ByteTrack-style second round) | links the detections of consecutive frames into one track per person | Walking speed needs the same person in several frames. Counts get steadier: a one-frame miss is bridged, and a one-frame false alarm never becomes a person. The second matching round with low-score boxes keeps following half-hidden people. |
+| **MOTA** | tracking accuracy: 1 − (misses + false alarms + identity switches) ÷ people | The standard single number for multi-object tracking (CLEAR MOT). |
+| **Density** | people per m² of a zone | The basic measure of crowd safety (Fruin, Still), comparable between places of any size. |
+| **Local density** | people per m² around each person (a Gaussian kernel of radius 0.7 m); the zone reports the 90th percentile over its people | A zone average hides one packed spot in a large, half-empty area. Helbing et al. (2007) used this local measure to analyse crowd disasters. The 90th percentile ignores a stray outlier but still sees the densest tenth of the crowd. |
+| **Proximity** | the share of people who have someone inside their personal radius (0.5 m standing, 0.8 m walking, 1.2 m running), counted only where the local density is at least 1.5 people/m² | Close contact is how pressure builds up in a crowd, and faster people need a larger radius. The density gate stops two friends walking side by side from raising the level of an empty hall. |
+| **Occupancy** | the space people need (0.75 m² standing, 2.3 m² walking, 4.0 m² running) ÷ the zone's area | Unlike density it accounts for motion: 100 people walking need about three times the room of 100 people standing. |
+| **Fruin levels of service** | J. J. Fruin's (1971) A–F scale of space per person, for walkways and for queues | An established standard of pedestrian planning. Our thresholds come from it, so OK / BUSY / CROWDED / CRITICAL mean something beyond this project. |
+| **Worst metric, minimum people, smoothing** | the zone takes the worst level of its four metrics; with fewer than 3 people it is always OK; displayed values are smoothed over frames | Taking the worst is conservative: one sign of danger is enough. The minimum avoids alarms from two people standing together. Smoothing stops the level from flickering between frames. |
+| **Macro-F1** (levels) | F1 of each level, averaged over the levels | Levels are unbalanced (mostly OK). Plain accuracy would reward always answering OK. Macro-F1 weighs a rare CRITICAL as much as OK. |
+
+### 6.4 Compression and deployment
+
+| term | what it is | why we use it |
+|---|---|---|
+| **FP32, INT8** | 32-bit floating point numbers; 8-bit integers | INT8 weights take a quarter of the memory, and integer arithmetic is faster on CPUs and on the NPUs of embedded boards. |
+| **Post-training static quantization** | converting the trained FP32 model to INT8, with the activation ranges measured on calibration images | No retraining, which suits a three-week project. Quantization-aware training (retraining with simulated INT8) is only worth it when the loss is large; ours is 0.3 points. |
+| **Per-channel weights** | a separate INT8 scale for each output channel of a convolution | Channels have very different ranges, and a single scale per layer would crush the small ones. |
+| **Calibration images** (quantization) | 300 training images run through the model to record the range of every activation | The INT8 ranges must cover real activations. Using training images keeps the evaluation images untouched. |
+| **ONNX, ONNX Runtime** | a portable model file format, and a fast engine that runs it | Runs on x86 and ARM CPUs and on many NPUs without PyTorch: the usual path to an embedded device. |
+| **TorchScript** | a PyTorch model saved together with its code | One file with preprocessing, network and decoding, used by the Python pipeline on the GPU. |
+
 ## References
 
 - Lin et al., *Microsoft COCO: Common Objects in Context*, ECCV 2014.
@@ -340,3 +539,9 @@ training videos (downloaded to `data/mot20/`), and `python scripts/make_explaine
 - Lin et al., *Focal Loss for Dense Object Detection*, ICCV 2017; Rezatofighi et al., *Generalized IoU*, CVPR 2019.
 - Zhang et al., *ByteTrack*, ECCV 2022; Dollár et al., *Pedestrian Detection: An Evaluation of the State of the Art*
   (MR⁻²), TPAMI 2012.
+- Shao et al., *CrowdHuman: A Benchmark for Detecting Human in a Crowd*, 2018; Zhang, Benenson, Schiele, *CityPersons*,
+  CVPR 2017.
+- Dendorfer et al., *MOT20: A Benchmark for Multi Object Tracking in Crowded Scenes*, 2020; Bernardin, Stiefelhagen,
+  *The CLEAR MOT Metrics*, 2008.
+- Fruin, *Pedestrian Planning and Design*, 1971; Still, *Introduction to Crowd Science*, 2014; Helbing, Johansson,
+  Al-Abideen, *Dynamics of Crowd Disasters*, Physical Review E, 2007; Hall, *The Hidden Dimension*, 1966.

@@ -286,6 +286,8 @@ pre { font-family: Consolas, 'Cascadia Mono', monospace; font-size: 8pt; backgro
 .small { font-size: 8.4pt; color: #666666; }
 .keep { break-inside: avoid; }
 table.seq td:first-child { white-space: nowrap; }
+table.terms td:first-child { width: 22%; } table.terms td:nth-child(2) { width: 34%; }
+table.terms { break-inside: auto; } table.terms tr { break-inside: avoid; }
 .strip { margin: 0 0 2.6mm; break-inside: avoid; }
 .strip-title { font-size: 8.4pt; color: #191919; margin: 0 0 0.8mm; }
 """
@@ -313,8 +315,18 @@ def load_inputs(args) -> dict:
     from crowdsense.metrics import Settings
 
     settings = Settings.load(ROOT / "configs/settings.yaml").raw      # the file merged with the code defaults
+    # optional: INT8 compression (notebook 07) and the demo runs on stock footage (notebook 05)
+    compression = []
+    if (det / "compressed" / "compression_results.csv").exists():
+        with open(det / "compressed" / "compression_results.csv", newline="") as f:
+            compression = list(csv.DictReader(f))
+    field = {}
+    for folder in ("runs/demo_queue", "runs/demo_dense", "runs/demo_critical"):
+        if (ROOT / folder / "demo_summary.csv").exists():
+            with open(ROOT / folder / "demo_summary.csv", newline="") as f:
+                field.update({r["clip"]: r for r in csv.DictReader(f)})
     return {"card": card, "config": config, "metrics": metrics, "meta": meta, "rep": rep, "counts": counts,
-            "levels": levels, "settings": settings}
+            "levels": levels, "settings": settings, "compression": compression, "field": field}
 
 
 def find_browser(given: str | None) -> str:

@@ -549,12 +549,27 @@ def visible_floor_zone(floor, people_floor, img_w, img_h, max_depth=40.0):
     return Zone("visible floor", floor.to_floor(corners), floor)
 
 
-def load_camera_yaml(path):
+def load_camera_yaml(path, img_w=None, img_h=None):
+    # A camera file from configs/cameras, in any of its three forms: a camera `model` (height, tilt and field of view;
+    # it also places people whose legs are hidden by their head), a ready `homography` (image pixels -> floor metres)
+    # or `calibration` point pairs. Frames of another size than the file's `image_size` (a half-size preview video,
+    # say) are scaled to it.
     cfg = yaml.safe_load(Path(path).read_text())
-    cal = cfg["calibration"]
-    H, _ = cv2.findHomography(np.array(cal["image_points"], float), np.array(cal["world_points"], float), 0)
-    floor = FloorMap(H)
-    return floor, [Zone(z["name"], z["polygon"], floor, z.get("overrides")) for z in cfg.get("zones", [])]
+    w0, h0 = cfg.get("image_size") or (img_w, img_h)
+    w, h = img_w or w0, img_h or h0
+    if cfg.get("model"):
+        m = cfg["model"]
+        floor = GroundCamera(w, h, np.radians(m["tilt_deg"]), m["height_m"], m.get("hfov_deg", HFOV_DEG)).floor_map()
+    else:
+        if cfg.get("homography") is not None:
+            H = np.array(cfg["homography"], float)
+        else:
+            cal = cfg["calibration"]
+            H, _ = cv2.findHomography(np.array(cal["image_points"], float), np.array(cal["world_points"], float), 0)
+        if w0 and w and (w0, h0) != (w, h):
+            H = H @ np.diag([w0 / w, h0 / h, 1.0])     # pixels of this video -> pixels of the calibrated frame
+        floor = FloorMap(H)
+    return floor, [Zone(z["name"], z["polygon"], floor, z.get("overrides")) for z in cfg.get("zones") or []]
 """))
 
 cells.append(code(r"""class PlaceholderTracker:
@@ -791,7 +806,7 @@ def setup_floor(path):
         return _floor_cache[path]
     fps, W, H, _ = video_info(path)
     if path.stem in CAMERAS:
-        floor, zones = load_camera_yaml(root / CAMERAS[path.stem])
+        floor, zones = load_camera_yaml(root / CAMERAS[path.stem], W, H)
         result = (floor, zones, f"floor from {CAMERAS[path.stem]}")
     else:
         cap_ = cv2.VideoCapture(str(path))
@@ -1158,6 +1173,16 @@ cells.append(code(r"""def analyse(path, floor, zones, n):
     return states, 1000 * float(np.median(t_det)), 1 / float(np.median(t_pipe))
 
 
+def footage_credit(path):
+    # Credit line for the footer, from the file name: MOTChallenge preview clips and Pexels stock clips.
+    name = path.stem.lower()
+    if name.startswith("mot"):
+        return " · footage © MOTChallenge (CC BY-NC-SA 3.0)"
+    if name.startswith("pexels"):
+        return " · footage: Pexels (Pexels licence)"
+    return ""
+
+
 def write_dashboard(path, states, floor, zones, info_speed, info_source):
     # Pass 2: draw the dashboard of every frame and write the videos and two snapshots.
     fps, W, H, _ = video_info(path)
@@ -1178,7 +1203,7 @@ def write_dashboard(path, states, floor, zones, info_speed, info_source):
         hist["t"].append(st["t"])
         hist["count"].append(st["worst"]["count"])
         hist["level"].append(st["worst"]["level"])
-        info = (info_speed, f"{info_source} · t = {st['t']:4.1f} s · footage © MOTChallenge (CC BY-NC-SA 3.0)")
+        info = (info_speed, f"{info_source} · t = {st['t']:4.1f} s{footage_credit(path)}")
         dash = render(frame, st["det"], st["people"], zones, st["zstate"], geo, overlay, plan, hist, info, step)
         for w in writers:
             w.write(dash)
